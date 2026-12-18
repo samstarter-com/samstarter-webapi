@@ -25,6 +25,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\SWI.SoftStock.ServerApps.WebApplicatinServices\SWI.SoftStock.ServerApps.WebApplicationServices.csproj" />
+    <ProjectReference Include="..\..\src\SWI.SoftStock.WebApi\SWI.SoftStock.WebApi.csproj" />
   </ItemGroup>
 
 </Project>

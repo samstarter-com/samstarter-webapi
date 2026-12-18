@@ -16,6 +16,10 @@
 
         LicenseNotForSoftware = 6,
 
-        LicenseCountExceeded = 7
+        LicenseCountExceeded = 7,
+
+        Forbidden = 8,
+
+        LicenseInactive = 9
     }
 }

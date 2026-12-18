@@ -38,6 +38,16 @@ namespace SWI.SoftStock.ServerApps.MailSender
         {
             this.logger.LogInformation("MailService service running.");
 
+            if (this.options.SmtpClientOptions == null ||
+                string.IsNullOrWhiteSpace(this.options.SmtpClientOptions.Host) ||
+                this.options.SmtpClientOptions.Port <= 0 ||
+                string.IsNullOrWhiteSpace(this.options.SmtpClientOptions.UserName) ||
+                string.IsNullOrWhiteSpace(this.options.SmtpClientOptions.Password))
+            {
+                this.logger.LogWarning("Verification email delivery is disabled because SMTP settings are incomplete.");
+                return Task.CompletedTask;
+            }
+
             this.timer = new Timer(
                 async (state) => { await this.SendEmail(); },
                 null,
@@ -49,10 +59,24 @@ namespace SWI.SoftStock.ServerApps.MailSender
 
         private async Task SendEmail()
         {
-            var users = await this.verificationService.GetUsersForVerificationAsync();
-            foreach (var user in users)
+            try
             {
-                await SendAsync(user);
+                var users = await this.verificationService.GetUsersForVerificationAsync();
+                foreach (var user in users)
+                {
+                    try
+                    {
+                        await SendAsync(user);
+                    }
+                    catch (Exception e)
+                    {
+                        this.logger.LogError(e, "Could not send verification email for user Id: {UserId}", user.Id);
+                    }
+                }
+            }
+            catch (Exception e)
+            {
+                this.logger.LogError(e, "Could not load users waiting for verification emails.");
             }
         }
 
@@ -74,9 +98,9 @@ namespace SWI.SoftStock.ServerApps.MailSender
             }
             catch (Exception e)
             {
-                this.logger.LogError(0, e, e.Message);
+                this.logger.LogError(e, "Could not prepare verification email for user Id: {UserId}", user.Id);
                 await this.verificationService.SetUserVerificationStatusAsync(user, SendStatus.Error, (byte)(user.SendCount + 1));
-                throw;
+                return;
             }
 
             await this.verificationService.SetUserVerificationStatusAsync(user,
@@ -90,18 +114,20 @@ namespace SWI.SoftStock.ServerApps.MailSender
 
         private Response SendNotification(string email, string confirmationPath, Guid companyId)
         {
-            var mailMessage = new MimeMessage();
-            mailMessage.From.Add(MailboxAddress.Parse(this.options.SmtpClientOptions.UserName));
-            mailMessage.To.Add(MailboxAddress.Parse(email));
-            mailMessage.Subject = "SamStarter: Confirm your registration";
-            mailMessage.Body = new TextPart(TextFormat.Html) { Text = Resources.UserVerificationMail_htm
-                .Replace("<%ConfirmationPath%>", confirmationPath)
-                .Replace("<%CompanyId%>", companyId.ToString())
-            };
-
-            using (var smtpClient = new SmtpClient())
+            try
             {
-                try
+                var mailMessage = new MimeMessage();
+                mailMessage.From.Add(MailboxAddress.Parse(this.options.SmtpClientOptions.UserName));
+                mailMessage.To.Add(MailboxAddress.Parse(email));
+                mailMessage.Subject = "SamStarter: Confirm your registration";
+                mailMessage.Body = new TextPart(TextFormat.Html)
+                {
+                    Text = Resources.UserVerificationMail_htm
+                        .Replace("<%ConfirmationPath%>", confirmationPath)
+                        .Replace("<%CompanyId%>", companyId.ToString())
+                };
+
+                using (var smtpClient = new SmtpClient())
                 {
                     smtpClient.AuthenticationMechanisms.Remove("XOAUTH2");
                     smtpClient.Connect(this.options.SmtpClientOptions.Host, this.options.SmtpClientOptions.Port, true);
@@ -109,21 +135,14 @@ namespace SWI.SoftStock.ServerApps.MailSender
                     smtpClient.Send(mailMessage);
                     smtpClient.Disconnect(true);
                 }
-                catch (Exception e)
-                {
-                    this.logger.LogError(0, e, e.Message);
-                    return new Response
-                    {
-                        Code = 6,
-                        Message =
-                            $"Exception:{e.Message}"
-                    };
-                }
+
+                return new Response { Code = 0 };
             }
-            return new Response
+            catch (Exception e)
             {
-                Code = 0
-            };
+                this.logger.LogError(e, "Could not send verification email to the configured recipient.");
+                return new Response { Code = 6, Message = "Email delivery failed." };
+            }
         }
 
         /// <inheritdoc />

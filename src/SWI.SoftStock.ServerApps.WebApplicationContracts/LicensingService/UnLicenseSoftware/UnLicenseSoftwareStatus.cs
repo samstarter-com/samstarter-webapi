@@ -11,5 +11,7 @@
         MachineNotFound = 3,
 
         SoftwareIsNotLinked = 4,
+
+        Forbidden = 5,
     }
 }

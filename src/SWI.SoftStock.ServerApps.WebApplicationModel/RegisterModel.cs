@@ -5,6 +5,7 @@ namespace SWI.SoftStock.ServerApps.WebApplicationModel
     public class RegisterModel
     {
         [Required]
+        [RegularExpression(@"^[A-Za-z0-9._@+-]+$", ErrorMessage = "User name may contain letters, numbers, and . _ @ + - only; spaces are not allowed.")]
         [Display(Name = "User name")]
         public string UserName { get; set; }
 

@@ -68,7 +68,13 @@ namespace SWI.SoftStock.ServerApps.WebApplicationContracts.Statuses
 
         LinkedToRemovedSoftware = 1,
 
-        NotExist = 2
+        NotExist = 2,
+
+        CountBelowUsage = 3,
+
+        InvalidSoftware = 4,
+
+        InvalidDocument = 5
     }
 
     public enum LicenseDeleteStatus
@@ -103,7 +109,9 @@ namespace SWI.SoftStock.ServerApps.WebApplicationContracts.Statuses
 
         NotExist = 1,
 
-        WrongStatus = 2
+        WrongStatus = 2,
+
+        Forbidden = 3
     }
 
     public enum AnswerPersonalLicenseRequestStatus

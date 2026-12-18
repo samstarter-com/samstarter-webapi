@@ -41,5 +41,13 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
             response.Status = GetByUserIdStatus.Success;
             return response;
         }      
+
+        public async Task<bool> CanAccessMachine(Guid userId, Guid machineId)
+        {
+            var dbContext = dbFactory.CreateDbContext();
+            using IUnitOfWork unitOfWork = new UnitOfWork(dbContext);
+            return await unitOfWork.MachineRepository.GetAll()
+                .AnyAsync(machine => machine.UniqueId == machineId && machine.CurrentUserId == userId && !machine.IsDisabled);
+        }
     }
 }

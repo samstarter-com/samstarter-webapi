@@ -77,6 +77,10 @@ namespace SWI.SoftStock.WebApi.Controllers.Personal
 
             var parsed = Guid.TryParse(machineId, out var uniqueId);
             var machineuniqueId = parsed ? (Guid?)uniqueId : null;
+            if (machineuniqueId.HasValue && !await this.machineService.CanAccessMachine(Guid.Parse(UserId), machineuniqueId.Value))
+            {
+                return this.NotFound();
+            }
             var o = MapperFromViewToModel.MapToOrdering(ordering);
             var model = new MachineSoftwareCollection(o);
             var result = new

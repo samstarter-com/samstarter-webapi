@@ -10,7 +10,7 @@ using SWI.SoftStock.WebApi.Common;
 namespace SWI.SoftStock.WebApi.Controllers.Management
 {
     [ApiController]
-    [Authorize(Roles = "User")]
+    [Authorize(Policy = Constants.PolicyManager)]
     [Route("api/management/licenserequest")]
     public class ManagementLicenseRequestController : AuthorizedBaseController
     {

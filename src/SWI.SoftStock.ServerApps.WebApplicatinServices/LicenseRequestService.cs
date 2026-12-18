@@ -167,6 +167,24 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
             return license != null ? MapperFromModelToView.MapToManagerLicenseRequestModel(license) : null;
         }
 
+        public async Task<bool> CanManageRequest(Guid requestId, IEnumerable<Guid> allowedUnits)
+        {
+            var unitIds = allowedUnits?.ToArray() ?? Array.Empty<Guid>();
+            var dbContext = dbFactory.CreateDbContext();
+            using IUnitOfWork unitOfWork = new UnitOfWork(dbContext);
+            return await unitOfWork.LicenseRequestRepository.GetAll().AnyAsync(item => item.UniqueId == requestId &&
+                item.User.StructureUnitRoles.Any(role => role.Role.Name == "User" && unitIds.Contains(role.StructureUnit.UniqueId)));
+        }
+
+        public async Task<bool> CanManageDocument(Guid documentId, IEnumerable<Guid> allowedUnits)
+        {
+            var unitIds = allowedUnits?.ToArray() ?? Array.Empty<Guid>();
+            var dbContext = dbFactory.CreateDbContext();
+            using IUnitOfWork unitOfWork = new UnitOfWork(dbContext);
+            return await unitOfWork.LicenseRequestDocumentRepository.GetAll().AnyAsync(item => item.UniqueId == documentId &&
+                item.LicenseRequest.User.StructureUnitRoles.Any(role => role.Role.Name == "User" && unitIds.Contains(role.StructureUnit.UniqueId)));
+        }
+
         public async Task<GetByStructureUnitIdResponse> GetByStructureUnitId(GetByStructureUnitIdRequest request)
         {
             var response = new GetByStructureUnitIdResponse
@@ -266,7 +284,7 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
             return response;
         }
 
-        public async Task<UpdateLicenseRequestStatus> Update(LicenseRequestModel model, bool sending)
+        public async Task<UpdateLicenseRequestStatus> Update(LicenseRequestModel model, bool sending, IEnumerable<Guid> allowedUnits)
         {
             var dbContext = dbFactory.CreateDbContext();
             using IUnitOfWork unitOfWork = new UnitOfWork(dbContext);
@@ -279,7 +297,15 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
                 return UpdateLicenseRequestStatus.NotExist;
             }
 
-            if (licenseRequest.CurrentStatus != LicenseRequestStatus.New && sending)
+            var unitIds = allowedUnits?.ToArray() ?? Array.Empty<Guid>();
+            var accessible = await unitOfWork.LicenseRequestRepository.GetAll().AnyAsync(item => item.UniqueId == model.LicenseRequestId &&
+                item.User.StructureUnitRoles.Any(role => role.Role.Name == "User" && unitIds.Contains(role.StructureUnit.UniqueId)));
+            if (!accessible)
+            {
+                return UpdateLicenseRequestStatus.Forbidden;
+            }
+
+            if (!MapperFromModelToView.GetManagerLicenseRequestPermission(licenseRequest.CurrentStatus).HasFlag(LicenseRequestPermission.Update))
             {
                 return UpdateLicenseRequestStatus.WrongStatus;
             }

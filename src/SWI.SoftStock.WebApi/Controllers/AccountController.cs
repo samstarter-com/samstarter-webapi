@@ -63,42 +63,41 @@ namespace SWI.SoftStock.WebApi.Controllers
         [HttpPost]
         public async Task<IActionResult> Register(RegisterModel model)
         {
-            if (this.ModelState.IsValid)
+            if (!this.ModelState.IsValid)
             {
-                var request = new RegisterCompanyRequest { RegisterModel = model, AccountName = "Free" };
-                var result = await this.securityService.RegisterCompanyAsync(request);
-                if (result.Status == RegisterCompanyStatus.Success)
-                {
-                    return this.Ok();
-                }
-
-                var errorMessage = RegisterCompanyStatusMessage.GetErrorMessage(result.Status);
-                switch (result.Status)
-                {
-                    case RegisterCompanyStatus.InvalidUserName:
-                        break;
-                    case RegisterCompanyStatus.InvalidPassword:
-                        break;
-                    case RegisterCompanyStatus.InvalidEmail:
-                        this.ModelState.AddModelError(nameof(RegisterModel.Email), errorMessage);
-                        break;
-                    case RegisterCompanyStatus.DuplicateUserName:
-                        this.ModelState.AddModelError(nameof(RegisterModel.UserName), errorMessage);
-                        break;
-                    case RegisterCompanyStatus.DuplicateEmail:
-                        this.ModelState.AddModelError(nameof(RegisterModel.Email), errorMessage);
-                        break;
-                    case RegisterCompanyStatus.ProviderError:
-                        break;
-                    case RegisterCompanyStatus.DuplicateCompany:
-                        this.ModelState.AddModelError(nameof(RegisterModel.CompanyName), errorMessage);
-                        break;
-                    case RegisterCompanyStatus.UnknownError:
-                        break;
-                }
+                return this.ValidationProblem(this.ModelState);
             }
 
-            return this.BadRequest(new { this.ModelState });
+            var request = new RegisterCompanyRequest { RegisterModel = model, AccountName = "Free" };
+            var result = await this.securityService.RegisterCompanyAsync(request);
+            if (result.Status == RegisterCompanyStatus.Success)
+            {
+                return this.Ok();
+            }
+
+            var errorMessage = RegisterCompanyStatusMessage.GetErrorMessage(result.Status);
+            switch (result.Status)
+            {
+                case RegisterCompanyStatus.InvalidUserName:
+                case RegisterCompanyStatus.DuplicateUserName:
+                    this.ModelState.AddModelError(nameof(RegisterModel.UserName), errorMessage);
+                    break;
+                case RegisterCompanyStatus.InvalidPassword:
+                    this.ModelState.AddModelError(nameof(RegisterModel.Password), errorMessage);
+                    break;
+                case RegisterCompanyStatus.InvalidEmail:
+                case RegisterCompanyStatus.DuplicateEmail:
+                    this.ModelState.AddModelError(nameof(RegisterModel.Email), errorMessage);
+                    break;
+                case RegisterCompanyStatus.DuplicateCompany:
+                    this.ModelState.AddModelError(nameof(RegisterModel.CompanyName), errorMessage);
+                    break;
+                default:
+                    this.ModelState.AddModelError(string.Empty, errorMessage);
+                    break;
+            }
+
+            return this.ValidationProblem(this.ModelState);
         }
 
         [AllowAnonymous]
@@ -174,33 +173,66 @@ namespace SWI.SoftStock.WebApi.Controllers
         [HttpPost]
         [Route("refresh")]
         public async Task<ActionResult> Refresh([FromBody] RefreshModel refreshModel)
-        {           
-            var principal = jwtAuthManager.ValidateToken(refreshModel.AccessToken, out var securityToken);
+        {
+            ClaimsPrincipal principal;
+            SecurityToken securityToken;
+            try
+            {
+                principal = jwtAuthManager.ValidateToken(refreshModel.AccessToken, out securityToken);
+            }
+            catch (Exception exception) when (exception is SecurityTokenException || exception is ArgumentException)
+            {
+                return this.Unauthorized();
+            }
 
             if (securityToken is not JwtSecurityToken jwtSecurityToken ||
                 !jwtSecurityToken.Header.Alg.Equals(SecurityAlgorithms.HmacSha256Signature,
                     StringComparison.InvariantCultureIgnoreCase))
-                throw new SecurityTokenException("Invalid token");
-           
-            var userName = principal.FindFirst(ClaimTypes.Name).Value;
+                return this.Unauthorized();
 
-            var savedRefreshToken =
-                await this.userService.GetRefreshTokenAsync(
-                    Guid.Parse(UserId)); //retrieve the refresh token from a data store
+            var userName = principal.FindFirst(ClaimTypes.Name)?.Value;
+            if (string.IsNullOrEmpty(userName) || !Guid.TryParse(principal.FindFirst(ClaimTypes.NameIdentifier)?.Value, out var userId))
+                return this.Unauthorized();
 
-            if (savedRefreshToken.TokenString != refreshModel.RefreshToken ||
-                savedRefreshToken.ExpireAt < DateTime.UtcNow)
+            var savedRefreshToken = await this.userService.GetRefreshTokenAsync(userId, refreshModel.RefreshToken);
+
+            if (savedRefreshToken == null || savedRefreshToken.TokenString != refreshModel.RefreshToken ||
+                savedRefreshToken.ExpireAt <= DateTime.UtcNow)
             {
-                throw new SecurityTokenException("Invalid token");
+                return this.Unauthorized();
             }
 
             var user = await this.securityService.GetUserAsync(userName);
+            if (user == null || user.Id != userId || !user.EmailConfirmed ||
+                (user.LockoutEnabled && user.LockoutEnd > DateTimeOffset.UtcNow))
+                return this.Unauthorized();
             var jwtResult = await this.GenerateTokens(user, false);
             return this.Ok(new RefreshResult
             {
                 AccessToken = jwtResult.AccessToken,
                 RefreshToken = refreshModel.RefreshToken
             });
+        }
+
+        [AllowAnonymous]
+        [HttpPost("logout")]
+        public async Task<IActionResult> Logout([FromBody] RefreshModel refreshModel)
+        {
+            try
+            {
+                var principal = this.jwtAuthManager.ValidateToken(refreshModel.AccessToken, out var securityToken);
+                if (securityToken is JwtSecurityToken jwtSecurityToken &&
+                    string.Equals(jwtSecurityToken.Header.Alg, SecurityAlgorithms.HmacSha256Signature, StringComparison.OrdinalIgnoreCase) &&
+                    Guid.TryParse(principal.FindFirst(ClaimTypes.NameIdentifier)?.Value, out var userId))
+                {
+                    await this.userService.RevokeRefreshTokenAsync(userId, refreshModel.RefreshToken);
+                }
+            }
+            catch (Exception exception) when (exception is SecurityTokenException || exception is ArgumentException)
+            {
+            }
+
+            return this.NoContent();
         }
 
         private async Task<JwtAuthResult> GenerateTokens(User user, bool setRefreshToken)
@@ -212,7 +244,8 @@ namespace SWI.SoftStock.WebApi.Controllers
             {
                 new Claim(JwtRegisteredClaimNames.UniqueName, user.UserName),
                 new Claim(JwtRegisteredClaimNames.NameId, user.Id.ToString()),
-                new Claim(JwtRegisteredClaimNames.Sub, user.Company.UniqueId.ToString())
+                new Claim(JwtRegisteredClaimNames.Sub, user.Company.UniqueId.ToString()),
+                new Claim("companyId", user.Company.UniqueId.ToString())
             };
             var jwtResult = await this.jwtAuthManager.GenerateTokens(user, claims.ToArray(), DateTime.UtcNow, setRefreshToken);
             return jwtResult;

@@ -1,0 +1,17 @@
+@baseUrl = http://localhost:18080/api
+@managerToken = REPLACE_WITH_MANAGER_TOKEN
+@softwareId = 00000000-0000-0000-0000-000000000001
+@machineId = 00000000-0000-0000-0000-000000000002
+@licenseId = 00000000-0000-0000-0000-000000000003
+
+### List licenses available to the manager for this software
+GET {{baseUrl}}/management/licensing/softwares/{{softwareId}}/licenses?pageIndex=0&pageSize=10&sort=Name&order=asc
+Authorization: Bearer {{managerToken}}
+
+### License a software installation
+POST {{baseUrl}}/management/licensing/softwares/{{softwareId}}/machines/{{machineId}}/licenses/{{licenseId}}
+Authorization: Bearer {{managerToken}}
+
+### Remove a license from a software installation
+DELETE {{baseUrl}}/management/licensing/softwares/{{softwareId}}/machines/{{machineId}}/license
+Authorization: Bearer {{managerToken}}

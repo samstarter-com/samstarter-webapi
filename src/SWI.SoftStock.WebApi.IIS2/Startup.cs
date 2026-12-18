@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -7,6 +8,7 @@ using Microsoft.Extensions.Logging;
 using Microsoft.OpenApi.Models;
 using SWI.SoftStock.ServerApps.DataModel2;
 using SWI.SoftStock.ServerApps.MailSender;
+using System;
 using System.Collections.Generic;
 using System.Configuration;
 
@@ -95,6 +97,39 @@ namespace SWI.SoftStock.WebApi.IIS2
             app.UseAuthentication();
             app.UseAuthorization();
             app.UseRouting();
+
+            app.MapWhen(context => context.Request.Path == "/healthz", branch => branch.Run(async context =>
+            {
+                context.Response.StatusCode = StatusCodes.Status200OK;
+                await context.Response.WriteAsync("Healthy");
+            }));
+
+            app.MapWhen(context => context.Request.Path == "/livez", branch => branch.Run(async context =>
+            {
+                context.Response.StatusCode = StatusCodes.Status200OK;
+                await context.Response.WriteAsync("Alive");
+            }));
+
+            app.MapWhen(context => context.Request.Path == "/readyz", branch => branch.Run(async context =>
+            {
+                try
+                {
+                    var dbFactory = context.RequestServices.GetRequiredService<IDbContextFactory<MainDbContext>>();
+                    await using var dbContext = await dbFactory.CreateDbContextAsync(context.RequestAborted);
+                    var isConnected = await dbContext.Database.CanConnectAsync(context.RequestAborted);
+                    context.Response.StatusCode = isConnected ? StatusCodes.Status200OK : StatusCodes.Status503ServiceUnavailable;
+                    await context.Response.WriteAsync(isConnected ? "Ready" : "Not Ready");
+                }
+                catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+                {
+                }
+                catch (Exception)
+                {
+                    context.Response.StatusCode = StatusCodes.Status503ServiceUnavailable;
+                    await context.Response.WriteAsync("Not Ready");
+                }
+            }));
+
             app.UseMvc();
         }
     }

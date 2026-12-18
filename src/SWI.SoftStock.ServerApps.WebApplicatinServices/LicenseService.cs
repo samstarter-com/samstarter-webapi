@@ -260,14 +260,16 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
             GetStructureUnitIdResponse response = new GetStructureUnitIdResponse();
             var dbContext = dbFactory.CreateDbContext();
             using IUnitOfWork unitOfWork = new UnitOfWork(dbContext);
-            License license =
-                await unitOfWork.LicenseRepository.GetAll().SingleOrDefaultAsync(m => m.UniqueId == request.LicenseId);
-            if (license == null)
+            var structureUnitId = await unitOfWork.LicenseRepository.GetAll()
+                .Where(license => license.UniqueId == request.LicenseId)
+                .Select(license => (Guid?)license.StructureUnit.UniqueId)
+                .SingleOrDefaultAsync();
+            if (!structureUnitId.HasValue)
             {
                 response.Status = GetStructureUnitIdStatus.LicenseNotFound;
                 return response;
             }
-            response.StructureUnitId = license.StructureUnit.UniqueId;
+            response.StructureUnitId = structureUnitId.Value;
             response.Status = GetStructureUnitIdStatus.Success;
             return response;
         }
@@ -558,12 +560,40 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
             {
                 var structureUnit =
                     await unitOfWork.StructureUnitRepository.GetAll().SingleAsync(su => su.UniqueId == model.StructureUnitId);
-                var softwareIds = model.LinkedSoftwares.Select(ls => ls.SoftwareId);
+                var softwareIds = model.LinkedSoftwares.Select(ls => ls.SoftwareId).Distinct().ToArray();
                 var softwares = await unitOfWork.SoftwareRepository.GetAll()
                         .Where(s => softwareIds.Contains(s.UniqueId)).ToArrayAsync();
+                if (softwares.Length != softwareIds.Length)
+                {
+                    result.Status = LicenseCreationStatus.InvalidSoftware;
+                    return result;
+                }
+
+                var documents = model.Documents ?? Array.Empty<DocumentModelEx>();
+                var uploadIds = documents.Select(document => document.UploadId).Distinct().ToArray();
+                if (documents.Any(document => document.UploadId == Guid.Empty))
+                {
+                    result.Status = LicenseCreationStatus.InvalidDocument;
+                    return result;
+                }
+                var uploadedDocuments = await unitOfWork.UploadedDocumentRepository.GetAll()
+                    .Where(document => uploadIds.Contains(document.Id)).ToArrayAsync();
+                if (uploadedDocuments.Length != uploadIds.Length || uploadedDocuments.Any(document =>
+                    document.StructureUnitUniqueId.HasValue && document.StructureUnitUniqueId.Value != model.StructureUnitId))
+                {
+                    result.Status = LicenseCreationStatus.InvalidDocument;
+                    return result;
+                }
+                foreach (var document in documents)
+                {
+                    var upload = uploadedDocuments.Single(item => item.Id == document.UploadId);
+                    document.Name = upload.Name;
+                    document.Content = upload.Content;
+                }
 
                 license = MapperFromViewToModel.MapToLicense(model, structureUnit, softwares);
                 unitOfWork.LicenseRepository.Add(license);
+                if (uploadedDocuments.Length > 0) unitOfWork.UploadedDocumentRepository.DeleteRange(uploadedDocuments);
                 await unitOfWork.SaveAsync();
             }
             result.Status = LicenseCreationStatus.Success;
@@ -579,19 +609,53 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
             return MapperFromModelToView.MapToDocumentModelEx(doc, true);
         }
 
+        public async Task<bool> CanManageDocument(Guid documentId, IEnumerable<Guid> allowedUnits)
+        {
+            var unitIds = allowedUnits?.ToArray() ?? Array.Empty<Guid>();
+            var dbContext = dbFactory.CreateDbContext();
+            using IUnitOfWork unitOfWork = new UnitOfWork(dbContext);
+            return await unitOfWork.DocumentRepository.GetAll().AnyAsync(document => document.UniqueId == documentId && unitIds.Contains(document.License.StructureUnit.UniqueId));
+        }
+
+        public async Task<bool> CanAttachUploadedDocuments(IEnumerable<Guid> uploadIds, Guid ownerUserId, Guid structureUnitId)
+        {
+            var requestedIds = uploadIds?.Where(id => id != Guid.Empty).Distinct().ToArray() ?? Array.Empty<Guid>();
+            if (requestedIds.Length == 0) return true;
+
+            var dbContext = dbFactory.CreateDbContext();
+            using IUnitOfWork unitOfWork = new UnitOfWork(dbContext);
+            var uploads = await unitOfWork.UploadedDocumentRepository.GetAll()
+                .Where(document => requestedIds.Contains(document.Id)).ToArrayAsync();
+            return uploads.Length == requestedIds.Length && uploads.All(document =>
+                (document.OwnerUserId == ownerUserId && document.StructureUnitUniqueId == structureUnitId) ||
+                (!document.OwnerUserId.HasValue && !document.StructureUnitUniqueId.HasValue));
+        }
+
         public async Task<LicenseUpdateStatus> UpdateAsync(LicenseModelEx model)
         {
-            var now = DateTime.Now;
             var dbContext = dbFactory.CreateDbContext();
             using IUnitOfWork unitOfWork = new UnitOfWork(dbContext);
             var license =
-                await unitOfWork.LicenseRepository.GetAll().SingleOrDefaultAsync(l => l.UniqueId == model.LicenseId);
+                await unitOfWork.LicenseRepository.GetAll()
+                    .Include(item => item.LicenseSoftwares).ThenInclude(item => item.Software)
+                    .Include(item => item.LicenseSoftwares).ThenInclude(item => item.LicenseMachineSoftwares)
+                    .Include(item => item.StructureUnit)
+                    .Include(item => item.Documents)
+                    .Include(item => item.LicenseAlerts).ThenInclude(item => item.Assignees)
+                    .AsSplitQuery()
+                    .SingleOrDefaultAsync(item => item.UniqueId == model.LicenseId);
             var changed = false;
             if (license == null)
             {
                 return LicenseUpdateStatus.NotExist;
             }
-            //todo when reducing the number of licenses, check that the number of already installed licenses is not exceeded
+            var softwareIds = model.LinkedSoftwares.Select(item => item.SoftwareId).Distinct().ToArray();
+            if (await unitOfWork.SoftwareRepository.GetAll().CountAsync(item => softwareIds.Contains(item.UniqueId)) != softwareIds.Length)
+                return LicenseUpdateStatus.InvalidSoftware;
+            var usedCount = await unitOfWork.LicenseMachineSoftwareRepository.GetAll()
+                .Where(link => !link.IsDeleted && link.LicenseSoftware.LicenseId == license.Id)
+                .Select(link => link.MachineSoftware.MachineId).Distinct().CountAsync();
+            if (model.Count < usedCount) return LicenseUpdateStatus.CountBelowUsage;
             if (!model.Equals(license))
             {
                 license.Name = model.Name.Trim();
@@ -625,8 +689,7 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
             }
             if (removedSoftwareModels.Any())
             {
-                if (license.BeginDate < now && license.ExpirationDate > now &&
-                    removedSoftwareModels.SelectMany(rsm => rsm.LicenseMachineSoftwares).Any(lms => !lms.IsDeleted))
+                if (removedSoftwareModels.SelectMany(rsm => rsm.LicenseMachineSoftwares).Any(lms => !lms.IsDeleted))
                 {
                     return LicenseUpdateStatus.LinkedToRemovedSoftware;
                 }
@@ -638,8 +701,9 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
                 changed = true;
             }
 
+            if (model.Documents == null || model.Alerts == null) return LicenseUpdateStatus.InvalidDocument;
             var addedDocuments =
-                model.Documents?.Where(current => license.Documents.All(stored => current.Id != stored.UniqueId)).ToArray();
+                model.Documents.Where(current => current.Id == Guid.Empty || license.Documents.All(stored => current.Id != stored.UniqueId)).ToArray();
             var removedDocuments =
                 license.Documents.Where(stored => model.Documents.All(current => current.Id != stored.UniqueId)).ToArray();
             var changedDocuments = license.Documents.Except(removedDocuments)
@@ -658,14 +722,21 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
 
             if (addedDocuments?.Any() == true)
             {
+                if (addedDocuments.Any(document => document.UploadId == Guid.Empty)) return LicenseUpdateStatus.InvalidDocument;
+                var uploadIds = addedDocuments.Select(document => document.UploadId).Distinct().ToArray();
                 var uploadedDocuments = await unitOfWork.UploadedDocumentRepository.GetAll()
-                    .Where(ud => addedDocuments.Select(ad => ad.UploadId).Contains(ud.Id)).ToArrayAsync();
+                    .Where(ud => uploadIds.Contains(ud.Id)).ToArrayAsync();
+                if (uploadedDocuments.Length != uploadIds.Length || uploadedDocuments.Any(document =>
+                    document.StructureUnitUniqueId.HasValue && document.StructureUnitUniqueId.Value != license.StructureUnit.UniqueId))
+                    return LicenseUpdateStatus.InvalidDocument;
 
                 unitOfWork.DocumentRepository.AddRange(
                     addedDocuments.Select(
                         d =>
                         {
-                            d.Content = uploadedDocuments.SingleOrDefault(ud => ud.Id == d.UploadId)?.Content;
+                            var upload = uploadedDocuments.Single(ud => ud.Id == d.UploadId);
+                            d.Name = upload.Name;
+                            d.Content = upload.Content;
                             var docModel = MapperFromViewToModel.MapToDocument(d);
                             docModel.LicenseId = license.Id;
                             return docModel;
@@ -816,13 +887,18 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
             GetAvailableLicensesBySoftwareIdRequest request)
         {
             var response = new GetAvailableLicensesBySoftwareIdResponse();
-            var now = DateTime.Now;
+            var now = DateTime.UtcNow;
             response.Model = new ShortLicenseCollection(request.Ordering.Order, request.Ordering.Sort);
             var dbContext = dbFactory.CreateDbContext();
             using IUnitOfWork unitOfWork = new UnitOfWork(dbContext);
-            var sus = unitOfWork.StructureUnitRepository.GetAll().Join(request.SuGuids, o => o.UniqueId, i => i, (o, i) => o);
-            var software = await unitOfWork.SoftwareRepository.GetAll().SingleAsync(s => s.UniqueId == request.SoftwareId);
-            var query = unitOfWork.LicenseRepository.GetAll().Join(sus, o => o.StructureUnitId, i => i.Id, (o, i) => o)
+            var allowedUnits = request.SuGuids?.ToArray() ?? Array.Empty<Guid>();
+            var software = await unitOfWork.SoftwareRepository.GetAll().SingleOrDefaultAsync(s => s.UniqueId == request.SoftwareId);
+            if (software == null)
+            {
+                response.Status = GetAvailableLicensesBySoftwareIdStatus.SoftwareNotFound;
+                return response;
+            }
+            var query = unitOfWork.LicenseRepository.GetAll().Where(license => allowedUnits.Contains(license.StructureUnit.UniqueId))
                 .Where(l => l.LicenseSoftwares.Select(ls => ls.SoftwareId).Any(sids => sids == software.Id))
                 .Where(l => l.BeginDate < now && now < l.ExpirationDate);
 

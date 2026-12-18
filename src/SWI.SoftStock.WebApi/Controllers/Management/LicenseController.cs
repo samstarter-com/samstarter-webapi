@@ -3,10 +3,13 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using SWI.SoftStock.ServerApps.WebApplicationContracts;
+using SWI.SoftStock.ServerApps.WebApplicationContracts.DocumentService;
 using SWI.SoftStock.ServerApps.WebApplicationContracts.LicenseRequestService.CreateLicense;
 using SWI.SoftStock.ServerApps.WebApplicationContracts.LicenseService.GetByStructureUnitId;
+using SWI.SoftStock.ServerApps.WebApplicationContracts.LicenseService.Add;
 using SWI.SoftStock.ServerApps.WebApplicationContracts.LicenseService.GetLicenseUsage;
 using SWI.SoftStock.ServerApps.WebApplicationContracts.LicenseService.GetLicenseUsageList;
+using SWI.SoftStock.ServerApps.WebApplicationContracts.LicenseService.GetStructureUnitId;
 using SWI.SoftStock.ServerApps.WebApplicationContracts.LicensingService.GetLicensedMachine;
 using SWI.SoftStock.ServerApps.WebApplicationContracts.Statuses;
 using SWI.SoftStock.ServerApps.WebApplicationModel;
@@ -16,6 +19,7 @@ using SWI.SoftStock.ServerApps.WebApplicationServices.Mappers;
 using SWI.SoftStock.WebApi.Common;
 using System;
 using System.IO;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 
@@ -31,19 +35,25 @@ namespace SWI.SoftStock.WebApi.Controllers.Management
         private readonly IStructureUnitService structureUnitService;
         private readonly ILicensingService licensingService;
         private readonly ILicenseRequestService licenseRequestService;
+        private readonly IDocumentService documentService;
+        private readonly IUserService userService;
 
         public LicenseController(
             ILogger<LicenseController> log,
             ILicenseService licenseService,
             IStructureUnitService structureUnitService,
             ILicensingService licensingService,
-            ILicenseRequestService licenseRequestService)
+            ILicenseRequestService licenseRequestService,
+            IDocumentService documentService,
+            IUserService userService)
         {
             this.log = log;
             this.licenseService = licenseService;
             this.structureUnitService = structureUnitService;
             this.licensingService = licensingService;
             this.licenseRequestService = licenseRequestService;
+            this.documentService = documentService;
+            this.userService = userService;
         }
 
         [HttpGet]
@@ -54,6 +64,7 @@ namespace SWI.SoftStock.WebApi.Controllers.Management
             var isGuid = Guid.TryParse(cid, out var cidGuid);
             if (isGuid)
             {
+                if (!await this.CanManageUnit(cidGuid)) return this.Forbid();
                 var request = new GetByStructureUnitIdRequest
                 {
                     StructureUnitId = cidGuid,
@@ -91,6 +102,9 @@ namespace SWI.SoftStock.WebApi.Controllers.Management
         [Route("{licenseId}")]
         public async Task<IActionResult> GetById(Guid licenseId)
         {
+            var unit = await this.licenseService.GetStructureUnitId(new GetStructureUnitIdRequest { LicenseId = licenseId });
+            var allowedUnits = await this.structureUnitService.GetStructureUnitsGuid(Guid.Parse(UserId), new[] { Constants.RoleManager });
+            if (unit.Status != GetStructureUnitIdStatus.Success || !allowedUnits.Contains(unit.StructureUnitId)) return this.NotFound();
             var data = new { Details = await this.licenseService.GetLicenseModelById(licenseId) };
             return this.Ok(data);
         }
@@ -99,6 +113,7 @@ namespace SWI.SoftStock.WebApi.Controllers.Management
         [Route("detail/{licenseId}")]
         public async Task<IActionResult> GetDetailById(Guid licenseId)
         {
+            if (!await this.CanManageLicense(licenseId)) return this.NotFound();
             var data = new { Details = await this.licenseService.GetLicenseModelExById(licenseId) };
             return this.Ok(data);
         }
@@ -111,19 +126,54 @@ namespace SWI.SoftStock.WebApi.Controllers.Management
             return this.Ok(data);
         }
 
+        [HttpGet]
+        [Route("alert-users")]
+        public async Task<IActionResult> AlertUsers([FromQuery] Guid structureUnitId, [FromQuery] string request = "")
+        {
+            var allowedUnits = await this.structureUnitService.GetStructureUnitsGuid(Guid.Parse(UserId), new[] { Constants.RoleManager });
+            if (!allowedUnits.Contains(structureUnitId)) return this.Forbid();
+            var users = await this.userService.GetManagementAutocompleteAsync(allowedUnits, request);
+            return this.Ok(new { users });
+        }
+
+        [HttpPost]
+        [Route("documents/upload")]
+        [RequestSizeLimit(25 * 1024 * 1024)]
+        public async Task<IActionResult> UploadLicenseDocument([FromForm] IFormFile file, [FromQuery] Guid structureUnitId)
+        {
+            if (file == null || file.Length == 0) return this.BadRequest(new { errors = new[] { "Choose a document to upload." } });
+            if (file.Length > 25 * 1024 * 1024) return this.StatusCode(StatusCodes.Status413PayloadTooLarge);
+            if (!await this.CanManageUnit(structureUnitId)) return this.Forbid();
+
+            var uploadId = Guid.NewGuid();
+            var fileName = Path.GetFileName(file.FileName.Replace('\\', '/'));
+            await using var stream = new MemoryStream();
+            await file.CopyToAsync(stream);
+            var saved = await this.documentService.SaveAsync(new UploadedDocumentModel
+            {
+                UploadId = uploadId,
+                OwnerUserId = Guid.Parse(UserId),
+                StructureUnitUniqueId = structureUnitId,
+                Name = fileName,
+                Content = stream.ToArray()
+            });
+            if (!saved) return this.StatusCode(StatusCodes.Status500InternalServerError, new { errors = new[] { "Could not save the uploaded document." } });
+            return this.Ok(new { uploadId, name = fileName });
+        }
+
         [HttpDelete]
         [Route("{licenseId}/structureunit/{structureUnitId}")]
         public async Task<IActionResult> Delete(Guid licenseId, Guid structureUnitId)
         {
-            // TODO CHECKING THE RIGHTS TO ACT WITH A LICENSE
-            var license = await this.licenseService.GetLicenseModelExById(licenseId);
+            var licenseUnitId = await this.ManagedLicenseUnit(licenseId);
+            if (!licenseUnitId.HasValue) return this.NotFound();
 
-            if (license.StructureUnitId != structureUnitId)
+            if (licenseUnitId.Value != structureUnitId)
             {
                 this.log.LogWarning(
                     "Cannot delete license. licenses structureunitId not equal structureunitId. licenseId:{0} license.structureunitId:{1} structureunitId:{2}",
                     licenseId,
-                    license.StructureUnitId,
+                    licenseUnitId.Value,
                     structureUnitId);
                 return this.Ok(new { success = false, errors = new[] { "Cannot delete license." } });
             }
@@ -143,6 +193,8 @@ namespace SWI.SoftStock.WebApi.Controllers.Management
         [Route("{licenseId}/structureunit/{structureUnitId}")]
         public async Task<IActionResult> ChangeStructureUnit(Guid licenseId, Guid structureUnitId)
         {
+            if (!await this.CanManageLicense(licenseId)) return this.NotFound();
+            if (!await this.CanManageUnit(structureUnitId)) return this.Forbid();
             var status = await this.licenseService.LinkToStructureUnitAsync(licenseId, structureUnitId);
             switch (status)
             {
@@ -155,8 +207,10 @@ namespace SWI.SoftStock.WebApi.Controllers.Management
 
         [HttpGet]
         [Route("{fileid}/download")]
-        public async Task<FileResult> Download(Guid fileid)
+        public async Task<IActionResult> Download(Guid fileid)
         {
+            var units = await this.structureUnitService.GetStructureUnitsGuid(Guid.Parse(UserId), new[] { Constants.RoleManager });
+            if (!await this.licenseService.CanManageDocument(fileid, units)) return this.NotFound();
             var document = await this.licenseService.GetDocumentById(fileid);
             return this.File(document.Content, "application/octet-stream", document.Name);
         }
@@ -171,8 +225,25 @@ namespace SWI.SoftStock.WebApi.Controllers.Management
                 //return Json(new { errors = GetErrorsFromModelState() });
             }
 
+            if (!await this.CanManageUnit(model.StructureUnitId)) return this.Forbid();
+            if (model.LinkedSoftwares == null || !model.LinkedSoftwares.Any()) return this.BadRequest(new { errors = new[] { "Choose at least one software item." } });
+            if (model.ExpirationDate <= model.BeginDate) return this.BadRequest(new { errors = new[] { "Expiration must be after the start date." } });
+            model.Documents ??= Array.Empty<DocumentModelEx>();
+            model.Alerts ??= Array.Empty<AlertModelEx>();
+            if (!await this.CanAttachDocuments(model)) return this.BadRequest(new { errors = new[] { "One or more document uploads are invalid for this structure unit." } });
+            if (!await this.CanAssignAlertUsers(model)) return this.BadRequest(new { errors = new[] { "One or more alert subscribers are outside your managed structure units." } });
             var licenseResponse = await this.licenseService.AddAsync(model);
 
+            if (licenseResponse.Status != LicenseCreationStatus.Success)
+            {
+                var message = licenseResponse.Status switch
+                {
+                    LicenseCreationStatus.InvalidSoftware => "One or more software items were not found.",
+                    LicenseCreationStatus.InvalidDocument => "One or more document uploads are missing or invalid.",
+                    _ => "Could not create the license."
+                };
+                return this.Conflict(new { errors = new[] { message } });
+            }
             return this.Ok(new { success = true, id = licenseResponse.LicenseUniqueId });
         }
 
@@ -185,9 +256,59 @@ namespace SWI.SoftStock.WebApi.Controllers.Management
                 return this.StatusCode(StatusCodes.Status500InternalServerError, this.ModelState);
             }
 
+            if (!model.LicenseId.HasValue) return this.BadRequest(new { errors = new[] { "License ID is required." } });
+            var licenseUnitId = await this.ManagedLicenseUnit(model.LicenseId.Value);
+            if (!licenseUnitId.HasValue) return this.NotFound();
+            if (model.StructureUnitId != licenseUnitId.Value) return this.BadRequest(new { errors = new[] { "Use the structure unit action to move the license." } });
+            if (model.LinkedSoftwares == null || !model.LinkedSoftwares.Any() || model.Documents == null || model.Alerts == null)
+                return this.BadRequest(new { errors = new[] { "Software, document and alert collections are required." } });
+            if (model.ExpirationDate <= model.BeginDate) return this.BadRequest(new { errors = new[] { "Expiration must be after the start date." } });
+            if (!await this.CanAttachDocuments(model)) return this.BadRequest(new { errors = new[] { "One or more document uploads are invalid for this structure unit." } });
+            if (!await this.CanAssignAlertUsers(model)) return this.BadRequest(new { errors = new[] { "One or more alert subscribers are outside your managed structure units." } });
             var licenseResponse = await this.licenseService.UpdateAsync(model);
 
+            if (licenseResponse == LicenseUpdateStatus.NotExist) return this.NotFound();
+            if (licenseResponse != LicenseUpdateStatus.Success) return this.Conflict(new { errors = new[] { LicenseUpdateStatusEn.GetErrorMessage(licenseResponse) } });
             return this.Ok(new { success = true, id = model.LicenseId });
+        }
+
+        private async Task<bool> CanManageUnit(Guid unitId)
+        {
+            var units = await this.structureUnitService.GetStructureUnitsGuid(Guid.Parse(UserId), new[] { Constants.RoleManager });
+            return units.Contains(unitId);
+        }
+
+        private async Task<bool> CanAttachDocuments(LicenseModelEx model)
+        {
+            var uploadIds = model.Documents.Where(document => document.UploadId != Guid.Empty).Select(document => document.UploadId).Distinct();
+            return await this.licenseService.CanAttachUploadedDocuments(uploadIds, Guid.Parse(UserId), model.StructureUnitId);
+        }
+
+        private async Task<bool> CanAssignAlertUsers(LicenseModelEx model)
+        {
+            var userIds = new List<Guid>();
+            foreach (var alert in model.Alerts)
+            {
+                if (alert.AlertDateTime == default || alert.AlertText?.Length > 1000) return false;
+                foreach (var value in alert.AlertUsersId ?? Array.Empty<string>())
+                {
+                    if (!Guid.TryParse(value, out var userId)) return false;
+                    userIds.Add(userId);
+                }
+            }
+            var allowedUnits = await this.structureUnitService.GetStructureUnitsGuid(Guid.Parse(UserId), new[] { Constants.RoleManager });
+            return await this.userService.AreUserIdsInStructureUnitsAsync(userIds, allowedUnits);
+        }
+
+        private async Task<Guid?> ManagedLicenseUnit(Guid licenseId)
+        {
+            var unit = await this.licenseService.GetStructureUnitId(new GetStructureUnitIdRequest { LicenseId = licenseId });
+            return unit.Status == GetStructureUnitIdStatus.Success && await this.CanManageUnit(unit.StructureUnitId) ? unit.StructureUnitId : null;
+        }
+
+        private async Task<bool> CanManageLicense(Guid licenseId)
+        {
+            return (await this.ManagedLicenseUnit(licenseId)).HasValue;
         }
 
         /// <summary>
@@ -199,6 +320,8 @@ namespace SWI.SoftStock.WebApi.Controllers.Management
         [Route("{licenseRequestId}")]
         public async Task<IActionResult> CreateByLicenseRequestAsync(Guid licenseRequestId)
         {
+            var units = await this.structureUnitService.GetStructureUnitsGuid(Guid.Parse(UserId), new[] { Constants.RoleManager });
+            if (!await this.licenseRequestService.CanManageRequest(licenseRequestId, units)) return this.NotFound();
             var request = new CreateLicenseBasedOnLicenseRequestRequest() { LicenseRequestId = licenseRequestId };
             var response = await this.licenseRequestService.CreateLicenseAsync(request);
 
@@ -226,6 +349,7 @@ namespace SWI.SoftStock.WebApi.Controllers.Management
             [FromQuery] OrderingModel ordering,
             [FromQuery] int? includeSubItems = 0)
         {
+            if (!await this.CanManageLicense(licenseId)) return this.NotFound();
             req.LicenseId = licenseId;
             var request = new GetLicenseUsageListRequest(req)
             {
@@ -273,6 +397,8 @@ namespace SWI.SoftStock.WebApi.Controllers.Management
             int status)
         {           
             var suGuids = await this.structureUnitService.GetStructureUnitsGuid(Guid.Parse(UserId), new[] { Constants.RoleManager });
+            var managedLicenseUnit = await this.ManagedLicenseUnit(licenseId);
+            if (!managedLicenseUnit.HasValue) return this.NotFound();
 
             var request = new GetLicensedMachineRequest();
             request.Paging = MapperFromViewToModel.MapToPaging(paging);
@@ -349,7 +475,7 @@ namespace SWI.SoftStock.WebApi.Controllers.Management
                 Ticks = response.Model.Items.Select(d => d.TickText).AsEnumerable(),
                 TotalLegendText = "Total count",
                 UsageLegendText = "Used count",
-                MaxTick = this.GetMaxTickl(response.Model.Items.Select(d => d.TotalCount).Max())
+                MaxTick = this.GetMaxTickl(response.Model.Items.Select(d => d.TotalCount).DefaultIfEmpty(0).Max())
             };
         }
 

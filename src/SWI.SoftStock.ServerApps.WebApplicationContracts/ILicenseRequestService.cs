@@ -6,6 +6,7 @@ using SWI.SoftStock.ServerApps.WebApplicationContracts.LicenseRequestService.Get
 using SWI.SoftStock.ServerApps.WebApplicationContracts.Statuses;
 using SWI.SoftStock.ServerApps.WebApplicationModel;
 using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 
 namespace SWI.SoftStock.ServerApps.WebApplicationContracts
@@ -18,13 +19,15 @@ namespace SWI.SoftStock.ServerApps.WebApplicationContracts
         Task<GetByStructureUnitIdResponse> GetByStructureUnitId(GetByStructureUnitIdRequest request);
         Task<LicenseRequestDocumentModelEx> GetDocumentById(Guid id);
         Task<GetNewLicenseRequestCountResponse> GetNewLicenseRequestCount(GetNewLicenseRequestCountRequest request);
+        Task<bool> CanManageRequest(Guid requestId, IEnumerable<Guid> allowedUnits);
+        Task<bool> CanManageDocument(Guid documentId, IEnumerable<Guid> allowedUnits);
 
         #endregion
 
         #region license request commnd
 
         Task<LicenseRequestAddResponse> Add(NewLicenseRequestModel model, Guid managerId, bool sending);
-        Task<UpdateLicenseRequestStatus> Update(LicenseRequestModel model, bool sending);
+        Task<UpdateLicenseRequestStatus> Update(LicenseRequestModel model, bool sending, IEnumerable<Guid> allowedUnits);
         Task<SendLicenseRequestStatus> SendToUser(Guid licenseRequestId);
         Task<CreateLicenseBasedOnLicenseRequestResponse> CreateLicenseAsync(CreateLicenseBasedOnLicenseRequestRequest request);
         Task ReceivedAsync(Guid id);

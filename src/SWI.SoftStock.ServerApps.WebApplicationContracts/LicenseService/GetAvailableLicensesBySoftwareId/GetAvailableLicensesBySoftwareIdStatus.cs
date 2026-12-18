@@ -2,6 +2,8 @@
 {
     public enum GetAvailableLicensesBySoftwareIdStatus
     {
-        Success = 0
+        Success = 0,
+
+        SoftwareNotFound = 1
     }
 }

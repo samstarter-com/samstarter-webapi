@@ -1,0 +1,11 @@
+@baseUrl = http://localhost:18080/api
+@managerToken = REPLACE_WITH_MANAGER_TOKEN
+@structureUnitId = 00000000-0000-0000-0000-000000000000
+
+### List users in a manager-accessible structure unit
+GET {{baseUrl}}/management/users?cid={{structureUnitId}}&pageIndex=0&pageSize=10&sort=UserName&order=asc
+Authorization: Bearer {{managerToken}}
+
+### A unit outside the manager's structure should return 403
+GET {{baseUrl}}/management/users?cid=00000000-0000-0000-0000-000000000000&pageIndex=0&pageSize=10&sort=UserName&order=asc
+Authorization: Bearer {{managerToken}}

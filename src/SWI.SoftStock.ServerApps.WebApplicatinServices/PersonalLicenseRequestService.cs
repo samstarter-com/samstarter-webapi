@@ -109,6 +109,22 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
             return license != null ? MapperFromModelToView.MapToPersonalLicenseRequestModel(license) : null;
         }
 
+        public async Task<bool> CanAccessRequest(Guid licenseRequestId, Guid userId)
+        {
+            var dbContext = dbFactory.CreateDbContext();
+            using IUnitOfWork unitOfWork = new UnitOfWork(dbContext);
+            return await unitOfWork.LicenseRequestRepository.GetAll()
+                .AnyAsync(request => request.UniqueId == licenseRequestId && request.UserUserId == userId);
+        }
+
+        public async Task<bool> CanAccessDocument(Guid documentId, Guid userId)
+        {
+            var dbContext = dbFactory.CreateDbContext();
+            using IUnitOfWork unitOfWork = new UnitOfWork(dbContext);
+            return await unitOfWork.LicenseRequestDocumentRepository.GetAll()
+                .AnyAsync(document => document.UniqueId == documentId && document.LicenseRequest.UserUserId == userId);
+        }
+
         public async Task ReceivedAsync(Guid licenseRequestId)
         {
             var dbContext = dbFactory.CreateDbContext();

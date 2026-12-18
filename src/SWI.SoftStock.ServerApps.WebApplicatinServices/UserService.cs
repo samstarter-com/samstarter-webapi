@@ -58,6 +58,59 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
             }
         }
 
+        public async Task<IEnumerable<UserModel>> GetManagementAutocompleteAsync(IEnumerable<Guid> structureUnitIds, string request)
+        {
+            var allowedIds = structureUnitIds?.Distinct().ToArray() ?? Array.Empty<Guid>();
+            if (allowedIds.Length == 0) return Array.Empty<UserModel>();
+
+            var userRole = await rolemanager.FindByNameAsync("User");
+            if (userRole == null) return Array.Empty<UserModel>();
+
+            var contains = (request ?? string.Empty).Trim().ToLowerInvariant();
+            var dbContext = dbFactory.CreateDbContext();
+            using (IUnitOfWork unitOfWork = new UnitOfWork(dbContext))
+            {
+                var matchingUsers = await unitOfWork.StructureUnitUserRoleRepository.GetAll()
+                    .Include(item => item.User)
+                    .Include(item => item.StructureUnit)
+                    .Where(item => item.RoleRoleId == userRole.Id && allowedIds.Contains(item.StructureUnit.UniqueId)
+                        && item.User.EmailConfirmed
+                        && !(item.User.LockoutEnabled && item.User.LockoutEnd.HasValue && item.User.LockoutEnd > DateTimeOffset.UtcNow)
+                        && item.User.UserName.ToLower().Contains(contains))
+                    .OrderBy(item => item.User.UserName)
+                    .Take(50)
+                    .Select(item => new { item.User, item.StructureUnit })
+                    .ToArrayAsync();
+
+                return matchingUsers.GroupBy(item => item.User.Id)
+                    .Select(group => MapperFromModelToView.MapToUserModel(group.First().User, group.First().StructureUnit))
+                    .ToArray();
+            }
+        }
+
+        public async Task<bool> AreUserIdsInStructureUnitsAsync(IEnumerable<Guid> userIds, IEnumerable<Guid> structureUnitIds)
+        {
+            var requestedIds = userIds?.Distinct().ToArray() ?? Array.Empty<Guid>();
+            if (requestedIds.Length == 0) return true;
+            var allowedIds = structureUnitIds?.Distinct().ToArray() ?? Array.Empty<Guid>();
+            if (allowedIds.Length == 0) return false;
+
+            var userRole = await rolemanager.FindByNameAsync("User");
+            if (userRole == null) return false;
+
+            var dbContext = dbFactory.CreateDbContext();
+            using (IUnitOfWork unitOfWork = new UnitOfWork(dbContext))
+            {
+                var matchingIds = await unitOfWork.StructureUnitUserRoleRepository.GetAll()
+                    .Where(item => item.RoleRoleId == userRole.Id && allowedIds.Contains(item.StructureUnit.UniqueId)
+                        && requestedIds.Contains(item.UserUserId))
+                    .Select(item => item.UserUserId)
+                    .Distinct()
+                    .CountAsync();
+                return matchingIds == requestedIds.Length;
+            }
+        }
+
         /// <summary>
         ///     Getting a list of users in the User role in a specific structural unit
         /// </summary>
@@ -117,37 +170,35 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
 
         }
 
-        public UserUnLockResponse UnLock(UserUnLockRequest request)
+        public async Task<UserUnLockResponse> UnLock(UserUnLockRequest request)
         {
-            throw new NotImplementedException();
-            //var response = new UserUnLockResponse();
-            //var dbContext = dbFactory.Create();
-            //using (IUnitOfWork unitOfWork = new UnitOfWork(dbContext))
-            //{
-            //    var user = customUserManager.Users.SingleOrDefault(u => u.Id == request.UserId);
-            //    if (user == null)
-            //    {
-            //        response.Status = UserUnLockStatus.UserNotExist;
-            //        return response;
-            //    }
-            //    try
-            //    {
-            //        user.LockoutEndDateUtc = null;
-            //        user.PasswordFailuresSinceLastSuccess = 0;
+            try
+            {
+                var user = await customUserManager.FindByIdAsync(request.UserId.ToString());
+                if (user == null)
+                {
+                    return new UserUnLockResponse { Status = UserUnLockStatus.UserNotExist };
+                }
 
-            //        unitOfWork.UserRepository.Update(user, user.Id);
-            //        unitOfWork.Save();
-            //    }
-            //    catch (Exception e)
-            //    {
-            //        log.Error(e);
-            //        response.Status = UserUnLockStatus.UnknownError;
-            //        return response;
-            //    }
+                user.LockoutEnd = null;
+                user.AccessFailedCount = 0;
+                user.PasswordFailuresSinceLastSuccess = 0;
+                user.LastLockoutDate = null;
 
-            //    response.Status = UserUnLockStatus.Success;
-            //    return response;
-            //}
+                var updateResult = await customUserManager.UpdateAsync(user);
+                if (!updateResult.Succeeded)
+                {
+                    log.LogWarning("Could not unlock user {UserId}: {Errors}", request.UserId, string.Join("; ", updateResult.Errors.Select(error => error.Code)));
+                    return new UserUnLockResponse { Status = UserUnLockStatus.UnknownError };
+                }
+
+                return new UserUnLockResponse { Status = UserUnLockStatus.Success };
+            }
+            catch (Exception exception)
+            {
+                log.LogError(exception, "Could not unlock user {UserId}", request.UserId);
+                return new UserUnLockResponse { Status = UserUnLockStatus.UnknownError };
+            }
         }
 
         public async Task<IEnumerable<UserRoleModel>> GetUserRoles(Guid structureUnitId, Guid userId)
@@ -534,18 +585,32 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
         {
             var dbContext = dbFactory.CreateDbContext();
             using IUnitOfWork unitOfWork = new UnitOfWork(dbContext);
-            unitOfWork.RefreshTokenRepository.DeleteRange(user.RefreshTokens.ToArray());
+            var expiredTokens = await unitOfWork.RefreshTokenRepository.GetAll()
+                .Where(token => token.UserId == user.Id && token.ExpireAt <= DateTime.UtcNow).ToArrayAsync();
+            unitOfWork.RefreshTokenRepository.DeleteRange(expiredTokens);
             unitOfWork.RefreshTokenRepository.Add(refreshToken);
             await unitOfWork.SaveAsync();
             return true;
         }
 
-        public async Task<RefreshToken> GetRefreshTokenAsync(Guid userId)
+        public async Task<RefreshToken> GetRefreshTokenAsync(Guid userId, string token)
         {
             var dbContext = dbFactory.CreateDbContext();
             using IUnitOfWork unitOfWork = new UnitOfWork(dbContext);
-            var refreshToken = await unitOfWork.RefreshTokenRepository.GetAll().FirstOrDefaultAsync(rt => rt.UserId == userId);
-            return refreshToken;
+            var refreshToken = await unitOfWork.RefreshTokenRepository.GetAll().FirstOrDefaultAsync(rt => rt.UserId == userId && rt.TokenString == token);
+            return refreshToken != null && string.Equals(refreshToken.TokenString, token, StringComparison.Ordinal) ? refreshToken : null;
+        }
+
+        public async Task RevokeRefreshTokenAsync(Guid userId, string token)
+        {
+            var dbContext = dbFactory.CreateDbContext();
+            using IUnitOfWork unitOfWork = new UnitOfWork(dbContext);
+            var refreshToken = await unitOfWork.RefreshTokenRepository.GetAll().FirstOrDefaultAsync(rt => rt.UserId == userId && rt.TokenString == token);
+            if (refreshToken != null && string.Equals(refreshToken.TokenString, token, StringComparison.Ordinal))
+            {
+                unitOfWork.RefreshTokenRepository.Delete(refreshToken);
+                await unitOfWork.SaveAsync();
+            }
         }
     }
 }

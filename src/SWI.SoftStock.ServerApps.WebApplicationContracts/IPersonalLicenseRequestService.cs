@@ -13,6 +13,8 @@ namespace SWI.SoftStock.ServerApps.WebApplicationContracts
 
         Task<PersonalLicenseRequestModel> GetLicenseRequestModelByIdAsync(Guid licenseRequestId);
 		Task<PersonalLicenseRequestDocumentModelEx> GetDocumentById(Guid id);
+		Task<bool> CanAccessRequest(Guid licenseRequestId, Guid userId);
+		Task<bool> CanAccessDocument(Guid documentId, Guid userId);
         Task<GetByUserIdResponse> GetByUserIdAsync(GetByUserIdRequest request);
 		Task<GetNewLicenseRequestCountResponse> GetNewLicenseRequestCount(GetNewLicenseRequestCountRequest request);
 

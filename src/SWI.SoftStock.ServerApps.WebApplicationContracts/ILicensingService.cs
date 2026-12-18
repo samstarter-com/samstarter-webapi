@@ -8,6 +8,8 @@ using SWI.SoftStock.ServerApps.WebApplicationContracts.LicensingService.UnLicens
 using SWI.SoftStock.ServerApps.WebApplicationContracts.LicensingService.UnLicenseMachine;
 using SWI.SoftStock.ServerApps.WebApplicationContracts.LicensingService.UnLicenseMachines;
 using SWI.SoftStock.ServerApps.WebApplicationContracts.LicensingService.UnLicenseSoftware;
+using System;
+using System.Collections.Generic;
 using System.Threading.Tasks;
 
 namespace SWI.SoftStock.ServerApps.WebApplicationContracts
@@ -31,6 +33,7 @@ namespace SWI.SoftStock.ServerApps.WebApplicationContracts
 
 		Task<LicenseSoftwareResponse> LicenseSoftware(LicenseSoftwareRequest softwareRequest);
         Task<LicenseMachineResponse> LicenseMachine(LicenseMachineRequest request);
+		Task<bool> CanManageLicenseMachine(Guid machineId, Guid licenseId, IEnumerable<Guid> allowedUnits);
 		Task<LicenseMachinesResponse> LicenseMachinesAsync(LicenseMachinesRequest request);
 		Task<UnLicenseSoftwareResponse> UnLicenseSoftware(UnLicenseSoftwareRequest request);
 		Task<UnLicenseMachineResponse> UnLicenseMachine(UnLicenseMachineRequest request);

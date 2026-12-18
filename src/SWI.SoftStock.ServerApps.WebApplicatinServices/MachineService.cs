@@ -286,6 +286,8 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
                 {
                     return MachineDeleteStatus.NotExist;
                 }
+                await dbContext.Entry(machine).Collection(m => m.LicenseRequests).LoadAsync();
+                await dbContext.Entry(machine).Collection(m => m.LinkedUsersHistory).LoadAsync();
                 unitOfWork.MachineRepository.Delete(machine);
                 var deletedMachine = new DeletedMachine() { UniqueId = machine.UniqueId, DeletedOn = DateTime.UtcNow };
                 unitOfWork.DeletedMachineRepository.Add(deletedMachine);

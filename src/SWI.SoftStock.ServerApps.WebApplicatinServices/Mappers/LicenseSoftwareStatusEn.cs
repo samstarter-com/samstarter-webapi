@@ -91,6 +91,7 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices.Mappers
                 LicenseSoftwareStatus.LicenseNotFound => "License not found",
                 LicenseSoftwareStatus.LicenseNotForSoftware => "License cannot be linked to these software",
                 LicenseSoftwareStatus.LicenseCountExceeded => "License count exceeded",
+				LicenseSoftwareStatus.LicenseInactive => "License is not active",
                 _ => "Unknown error",
             };
             return result;
@@ -246,6 +247,9 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices.Mappers
             string result = status switch
             {
                 LicenseUpdateStatus.LinkedToRemovedSoftware => "Cannot update. You try to delete licensed software from license. These software currently licensed. Please, remove license from software installations.",
+				LicenseUpdateStatus.CountBelowUsage => "License count cannot be lower than the number of machines using it.",
+				LicenseUpdateStatus.InvalidSoftware => "One or more software items were not found.",
+				LicenseUpdateStatus.InvalidDocument => "One or more document uploads are missing or invalid.",
                 _ => "Unknown error",
             };
             return result;

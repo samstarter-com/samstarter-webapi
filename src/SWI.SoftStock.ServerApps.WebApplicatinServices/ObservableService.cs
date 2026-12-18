@@ -37,6 +37,22 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
                        : null;
         }
 
+        public async Task<bool> CanManageObservable(Guid observableId, Guid companyId)
+        {
+            var dbContext = dbFactory.CreateDbContext();
+            using IUnitOfWork unitOfWork = new UnitOfWork(dbContext);
+            return await unitOfWork.ObservableRepository.GetAll()
+                .AnyAsync(item => item.UniqueId == observableId && item.Company.UniqueId == companyId);
+        }
+
+        public async Task<bool> CanManageMachine(Guid machineId, Guid companyId)
+        {
+            var dbContext = dbFactory.CreateDbContext();
+            using IUnitOfWork unitOfWork = new UnitOfWork(dbContext);
+            return await unitOfWork.MachineRepository.GetAll()
+                .AnyAsync(item => item.UniqueId == machineId && item.Company.UniqueId == companyId);
+        }
+
         public async Task<GetAllResponse> GetAll(GetAllRequest request)
         {
             var response = new GetAllResponse
@@ -88,10 +104,18 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
             var dbContext = dbFactory.CreateDbContext();
             using (IUnitOfWork unitOfWork = new UnitOfWork(dbContext))
             {
-                var cId = (await unitOfWork.StructureUnitRepository.GetAll().SingleAsync(su => su.UniqueId == companyId)).Id;
+                var structureUnit = await unitOfWork.StructureUnitRepository.GetAll().SingleAsync(su => su.UniqueId == companyId);
+                var cId = structureUnit.Id;
                 Software software = await
                     unitOfWork.SoftwareRepository.GetAll().SingleOrDefaultAsync(l => l.UniqueId == modelEx.SoftwareId);
                 if (software == null)
+                {
+                    status = ObservableCreationStatus.SoftwareNotFound;
+                    return new AddResponse() { Status = status };
+                }
+                var softwareAvailableInCompany = await unitOfWork.MachineSoftwareRepository.GetAll()
+                    .AnyAsync(link => link.SoftwareId == software.Id && !link.Machine.IsDisabled && link.Machine.CompanyId == cId);
+                if (!softwareAvailableInCompany)
                 {
                     status = ObservableCreationStatus.SoftwareNotFound;
                     return new AddResponse() { Status = status };

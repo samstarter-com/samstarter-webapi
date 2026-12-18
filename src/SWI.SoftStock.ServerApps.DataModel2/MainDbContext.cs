@@ -39,8 +39,9 @@ namespace SWI.SoftStock.ServerApps.DataModel2
        .Ignore(p => p.LastLoginDate)
        .HasOne(p => p.Company).WithMany().HasForeignKey(t => t.CompanyId).IsRequired();
 
-            modelBuilder.Entity<User>().HasMany(u => u.StructureUnitRoles).WithOne(s => s.User).HasForeignKey(s => s.UserUserId).IsRequired();
+            modelBuilder.Entity<User>().HasMany(u => u.StructureUnitRoles).WithOne(s => s.User).HasForeignKey(s => s.UserUserId).IsRequired().OnDelete(DeleteBehavior.ClientCascade);
             modelBuilder.Entity<User>().HasMany(u => u.RefreshTokens).WithOne(s => s.User).HasForeignKey(s => s.UserId).IsRequired();
+            modelBuilder.Entity<Observable>().HasOne(o => o.CreatedByUser).WithMany(u => u.Observables).HasForeignKey(o => o.CreatedByUserId).OnDelete(DeleteBehavior.NoAction);
             modelBuilder.Entity<CustomRole>().HasMany(u => u.StructureUnitRoles).WithOne(s => s.Role).HasForeignKey(s => s.RoleRoleId).IsRequired();
             modelBuilder.Entity<StructureUnit>().HasMany(u => u.StructureUnitRoles).WithOne(s => s.StructureUnit).HasForeignKey(s => s.StructureUnitId).IsRequired();
 
@@ -51,7 +52,7 @@ namespace SWI.SoftStock.ServerApps.DataModel2
 
             modelBuilder.Entity<Processor>().HasMany(p => p.Machines).WithOne(m => m.Processor).HasForeignKey(m => m.ProcessorId).IsRequired();
             modelBuilder.Entity<StructureUnit>().HasMany(p => p.CompanyMachines).WithOne(m => m.Company).HasForeignKey(m => m.CompanyId).IsRequired();
-            modelBuilder.Entity<StructureUnit>().HasMany(p => p.CurrentLinkedMachines).WithOne(m => m.CurrentLinkedStructureUnit).HasForeignKey(m => m.CurrentLinkedStructureUnitId);
+            modelBuilder.Entity<StructureUnit>().HasMany(p => p.CurrentLinkedMachines).WithOne(m => m.CurrentLinkedStructureUnit).HasForeignKey(m => m.CurrentLinkedStructureUnitId).OnDelete(DeleteBehavior.NoAction);
             modelBuilder.Entity<StructureUnit>().HasOne(p => p.ParentStructureUnit).WithMany(s => s.ChildStructureUnits).HasForeignKey(p => p.StructureUnitId);
 
             modelBuilder.Entity<User>().HasMany(p => p.Machines).WithOne(m => m.CurrentUser).HasForeignKey(m => m.CurrentUserId);
@@ -65,19 +66,21 @@ namespace SWI.SoftStock.ServerApps.DataModel2
             modelBuilder.Entity<Machine>().HasOne(m => m.MachineOperationSystem).WithOne(mos => mos.Machine).IsRequired().HasForeignKey<MachineOperationSystem>(mos => mos.MachineId);//.Map(mos => mos.MapKey("MachineId"));
             modelBuilder.Entity<Machine>().HasMany(m => m.NetworkAdapters).WithOne(ms => ms.Machine).HasForeignKey(n => n.MachineId).IsRequired();
             modelBuilder.Entity<Machine>().HasMany(m => m.DomainUsers).WithOne(du => du.Machine).HasForeignKey(n => n.Machine_Id).IsRequired();
+            modelBuilder.Entity<MachineUser>().HasOne(mu => mu.Machine).WithMany(m => m.LinkedUsersHistory).HasForeignKey(mu => mu.MachineId).IsRequired().OnDelete(DeleteBehavior.ClientCascade);
+            modelBuilder.Entity<MachineObservedProcess>().HasOne(mop => mop.Observable).WithMany(o => o.MachineObservedProcesses).HasForeignKey(mop => mop.ObservableId).IsRequired().OnDelete(DeleteBehavior.NoAction);
             modelBuilder.Entity<MachineSoftware>().HasMany(m => m.LicenseMachineSoftwares).WithOne(ms => ms.MachineSoftware).HasForeignKey(ms => ms.MachineSoftwareId).IsRequired();
 
-            modelBuilder.Entity<LicenseSoftware>().HasMany(m => m.LicenseMachineSoftwares).WithOne(ms => ms.LicenseSoftware).HasForeignKey(ms => ms.LicenseSoftwareId).IsRequired();
+            modelBuilder.Entity<LicenseSoftware>().HasMany(m => m.LicenseMachineSoftwares).WithOne(ms => ms.LicenseSoftware).HasForeignKey(ms => ms.LicenseSoftwareId).IsRequired().OnDelete(DeleteBehavior.NoAction);
             modelBuilder.Entity<License>().HasMany(p => p.LicenseSoftwares).WithOne(m => m.License).HasForeignKey(m => m.LicenseId).IsRequired();
             modelBuilder.Entity<License>().HasOne(p => p.LicenseRequest).WithMany(lr => lr.Licenses).HasForeignKey(l => l.LicenseRequest_Id);
 
-            modelBuilder.Entity<User>().HasMany(p => p.LicenseRequestsAsManager).WithOne(m => m.Manager).HasForeignKey(m => m.UserUserId1).IsRequired();
+            modelBuilder.Entity<User>().HasMany(p => p.LicenseRequestsAsManager).WithOne(m => m.Manager).HasForeignKey(m => m.UserUserId1).IsRequired().OnDelete(DeleteBehavior.NoAction);
             modelBuilder.Entity<User>().HasMany(p => p.LicenseRequests).WithOne(m => m.User).HasForeignKey(m => m.UserUserId).IsRequired();
 
-            modelBuilder.Entity<User>().HasMany(p => p.LicenseAlertUsers).WithOne(m => m.User).HasForeignKey(m => m.UserUserId).IsRequired();
+            modelBuilder.Entity<User>().HasMany(p => p.LicenseAlertUsers).WithOne(m => m.User).HasForeignKey(m => m.UserUserId).IsRequired().OnDelete(DeleteBehavior.NoAction);
             modelBuilder.Entity<User>().HasMany(p => p.MachinesHistory).WithOne(m => m.User).HasForeignKey(m => m.UserUserId).IsRequired();
 
-            modelBuilder.Entity<LicenseRequest>().HasOne(lr => lr.Machine).WithMany(l => l.LicenseRequests).HasForeignKey(lr => lr.MachineId).IsRequired();
+            modelBuilder.Entity<LicenseRequest>().HasOne(lr => lr.Machine).WithMany(l => l.LicenseRequests).HasForeignKey(lr => lr.MachineId).IsRequired().OnDelete(DeleteBehavior.ClientCascade);
             modelBuilder.Entity<LicenseRequest>().HasOne(lr => lr.Software).WithMany(l => l.LicenseRequests).IsRequired();
             modelBuilder.Entity<LicenseRequest>().HasOne(lr => lr.Software).WithMany(l => l.LicenseRequests).HasForeignKey(lr => lr.Software_Id).IsRequired();
 

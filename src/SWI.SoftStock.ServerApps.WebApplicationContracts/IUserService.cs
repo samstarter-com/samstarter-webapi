@@ -24,6 +24,10 @@ namespace SWI.SoftStock.ServerApps.WebApplicationContracts
 
         Task<IEnumerable<UserModel>> GetForAutocompleteAsync(Guid value, string request);
 
+        Task<IEnumerable<UserModel>> GetManagementAutocompleteAsync(IEnumerable<Guid> structureUnitIds, string request);
+
+        Task<bool> AreUserIdsInStructureUnitsAsync(IEnumerable<Guid> userIds, IEnumerable<Guid> structureUnitIds);
+
 		Guid GetCompanyId(Guid userId);
 
         Task<GetByStructureUnitIdResponse> GetByStructureUnitId(GetByStructureUnitIdRequest request);
@@ -40,13 +44,15 @@ namespace SWI.SoftStock.ServerApps.WebApplicationContracts
 
         Task<UserDeleteStatus> DeleteById(Guid userId);
 
-		UserUnLockResponse UnLock(UserUnLockRequest request);
+        Task<UserUnLockResponse> UnLock(UserUnLockRequest request);
 
         #endregion
 
         Task<bool> SetRefreshTokenAsync(User user, RefreshToken refreshToken);
 
-        Task<RefreshToken> GetRefreshTokenAsync(Guid userId);
+        Task<RefreshToken> GetRefreshTokenAsync(Guid userId, string token);
+
+        Task RevokeRefreshTokenAsync(Guid userId, string token);
 
         Task<bool> IsUserInRole(Guid username, string roleName, Guid structureUnitUniqId);
     }

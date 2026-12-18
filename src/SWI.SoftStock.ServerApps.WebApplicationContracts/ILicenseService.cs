@@ -42,6 +42,8 @@ namespace SWI.SoftStock.ServerApps.WebApplicationContracts
 		Task<LicenseModelEx> GetLicenseModelExById(Guid licenseId);
 		Task<LicenseModel> GetLicenseModelById(Guid licenseId);
 		Task<DocumentModelEx> GetDocumentById(Guid id);
+        Task<bool> CanManageDocument(Guid documentId, IEnumerable<Guid> allowedUnits);
+		Task<bool> CanAttachUploadedDocuments(IEnumerable<Guid> uploadIds, Guid ownerUserId, Guid structureUnitId);
 
 		#endregion
 

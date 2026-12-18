@@ -4,6 +4,7 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
 using SWI.SoftStock.ServerApps.WebApplicationContracts;
 using SWI.SoftStock.ServerApps.WebApplicationContracts.MachineService.GetByObservableId;
+using SWI.SoftStock.ServerApps.WebApplicationContracts.MachineService.GetByStructureUnitId;
 using SWI.SoftStock.ServerApps.WebApplicationContracts.ObservableService.GetAll;
 using SWI.SoftStock.ServerApps.WebApplicationContracts.Statuses;
 using SWI.SoftStock.ServerApps.WebApplicationModel;
@@ -25,12 +26,16 @@ namespace SWI.SoftStock.WebApi.Controllers.Management
         private readonly IUserService userService;
         private readonly IObservableService observableService;
         private readonly IMachineService machineService;
-        public ObservableController(ILogger<ObservableController> log, IUserService userService, IObservableService observableService, IMachineService machineService)
+        private readonly IStructureUnitService structureUnitService;
+        private readonly ISoftwareService softwareService;
+        public ObservableController(ILogger<ObservableController> log, IUserService userService, IObservableService observableService, IMachineService machineService, IStructureUnitService structureUnitService, ISoftwareService softwareService)
         {
             this.log = log;
             this.userService = userService;
             this.observableService = observableService;
             this.machineService = machineService;
+            this.structureUnitService = structureUnitService;
+            this.softwareService = softwareService;
         }
 
         [HttpGet]
@@ -67,9 +72,20 @@ namespace SWI.SoftStock.WebApi.Controllers.Management
         }
 
         [HttpGet]
+        [Route("softwares")]
+        public async Task<IActionResult> SoftwareAutocomplete([FromQuery] string request = "")
+        {
+            var companyId = this.userService.GetCompanyId(Guid.Parse(UserId));
+            var software = await this.softwareService.GetForAutocomplete(companyId, request, true);
+            return this.Ok(new { softwares = software.Items });
+        }
+
+        [HttpGet]
         [Route("{observableId}")]
         public async Task<IActionResult> GetById(Guid observableId)
         {
+            var companyId = this.userService.GetCompanyId(Guid.Parse(UserId));
+            if (!await this.observableService.CanManageObservable(observableId, companyId)) return this.NotFound();
             var data = new { Details = await this.observableService.GetObservableModelById(observableId) };
             return this.Ok(data);
         }
@@ -78,6 +94,8 @@ namespace SWI.SoftStock.WebApi.Controllers.Management
         [Route("{observableId}/machines")]
         public async Task<IActionResult> Machines(Guid observableId, [FromQuery] PagingModel paging, [FromQuery] OrderingModel ordering)
         {
+            var companyId = this.userService.GetCompanyId(Guid.Parse(UserId));
+            if (!await this.observableService.CanManageObservable(observableId, companyId)) return this.NotFound();
             GetByObservableIdRequest request = new GetByObservableIdRequest();
             request.ObservableId = observableId;
             request.Paging = MapperFromViewToModel.MapToPaging(paging);
@@ -98,10 +116,52 @@ namespace SWI.SoftStock.WebApi.Controllers.Management
             return this.Ok(result);
         }
 
+        [HttpGet]
+        [Route("{observableId}/available-machines")]
+        public async Task<IActionResult> AvailableMachines(
+            Guid observableId,
+            [FromQuery] Guid cid,
+            [FromQuery] PagingModel paging,
+            [FromQuery] OrderingModel ordering,
+            [FromQuery] int? includeSubItems = 0)
+        {
+            var userId = Guid.Parse(UserId);
+            var companyId = this.userService.GetCompanyId(userId);
+            if (!await this.observableService.CanManageObservable(observableId, companyId)) return this.NotFound();
+
+            var allowedUnits = await this.structureUnitService.GetStructureUnitsGuid(userId, new[] { Constants.RoleManager });
+            if (!allowedUnits.Contains(cid)) return this.Forbid();
+
+            var response = await this.machineService.GetByStructureUnitIdAsync(new GetByStructureUnitIdRequest
+            {
+                StructureUnitId = cid,
+                MachineType = MachineFilterType.Enabled | MachineFilterType.Disabled,
+                IncludeItemsOfSubUnits = includeSubItems == 1,
+                Paging = MapperFromViewToModel.MapToPaging(paging),
+                Ordering = MapperFromViewToModel.MapToOrdering(ordering)
+            });
+            return this.Ok(new
+            {
+                items = response.Model.Items,
+                totalRecords = response.Model.TotalRecords,
+                observableId,
+                structureUnitId = cid,
+                pageIndex = paging.PageIndex,
+                pageSize = paging.PageSize,
+                sortData = response.Model.SortModels,
+                sortedProperty = ordering.Sort,
+                order = ordering.Order,
+                includeSubItems
+            });
+        }
+
         [HttpPost]
         [Route("{observableId}/machine/{machineId}")]
         public async Task<IActionResult> Append(Guid observableId, Guid machineId)
         {
+            var companyId = this.userService.GetCompanyId(Guid.Parse(UserId));
+            if (!await this.observableService.CanManageObservable(observableId, companyId) ||
+                !await this.observableService.CanManageMachine(machineId, companyId)) return this.NotFound();
             var res = await this.observableService.Append(observableId, machineId);
             var status = res.Status;
             switch (status)
@@ -131,6 +191,9 @@ namespace SWI.SoftStock.WebApi.Controllers.Management
         [Route("{observableId}/remove/{machineId}")]
         public async Task<IActionResult> RemovePost(Guid machineId, Guid observableId)
         {
+            var companyId = this.userService.GetCompanyId(Guid.Parse(UserId));
+            if (!await this.observableService.CanManageObservable(observableId, companyId) ||
+                !await this.observableService.CanManageMachine(machineId, companyId)) return this.NotFound();
             var status = await this.observableService.Remove(machineId, observableId);
 
             switch (status)
@@ -194,6 +257,8 @@ namespace SWI.SoftStock.WebApi.Controllers.Management
         [Route("{observableId}")]
         public async Task<IActionResult> Delete(Guid observableId)
         {
+            var companyId = this.userService.GetCompanyId(Guid.Parse(UserId));
+            if (!await this.observableService.CanManageObservable(observableId, companyId)) return this.NotFound();
             ObservableDeleteStatus status = await this.observableService.Delete(observableId);
             if (status != ObservableDeleteStatus.Success)
             {

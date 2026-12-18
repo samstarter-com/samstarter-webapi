@@ -13,7 +13,7 @@ namespace SWI.SoftStock.WebApi.Controllers
     [ApiController]
     [Authorize(Policy = Constants.PolicyUser)]
     [Route("api/document")]
-    public class DocumentController : ControllerBase
+    public class DocumentController : AuthorizedBaseController
     {
         private readonly IDocumentService documentService;
 
@@ -41,6 +41,7 @@ namespace SWI.SoftStock.WebApi.Controllers
                 var file = this.Request.Form.Files[0];
                 var uploadId = Guid.NewGuid().ToString();
                 var doc = await this.ToUploadedDocumentModelAsync(file, uploadId);
+                doc.OwnerUserId = Guid.Parse(UserId);
                 await this.documentService.SaveAsync(doc);
                 return this.Ok(uploadId);
             }

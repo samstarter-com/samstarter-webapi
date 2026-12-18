@@ -14,6 +14,10 @@ namespace SWI.SoftStock.ServerApps.WebApplicationContracts
 
 		Task<ObservableModelEx> GetObservableModelById(Guid observableId);
 
+		Task<bool> CanManageObservable(Guid observableId, Guid companyId);
+
+		Task<bool> CanManageMachine(Guid machineId, Guid companyId);
+
 		Task<GetAllResponse> GetAll(GetAllRequest request);
 
 		#endregion

@@ -1,0 +1,13 @@
+@baseUrl = http://localhost:18080/api
+@managerToken = REPLACE_WITH_MANAGER_TOKEN
+@requestId = 00000000-0000-0000-0000-000000000001
+
+### Update a draft request in a manager-accessible unit
+POST {{baseUrl}}/management/licenserequests/{{requestId}}/update
+Authorization: Bearer {{managerToken}}
+Content-Type: application/json
+
+{
+  "text": "Updated request text",
+  "sending": false
+}

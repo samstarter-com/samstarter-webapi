@@ -29,6 +29,8 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
             var entity = new UploadedDocument
             {
                 Id = doc.UploadId,
+                OwnerUserId = doc.OwnerUserId,
+                StructureUnitUniqueId = doc.StructureUnitUniqueId,
                 Name = doc.Name,
                 Content = doc.Content
             };
@@ -36,6 +38,14 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
             unitOfWork.UploadedDocumentRepository.Add(entity);
             var result = await unitOfWork.SaveAsync();
             return result == 1;
+        }
+
+        public async Task<bool> CanAccessUpload(Guid uploadId, Guid ownerUserId)
+        {
+            var dbContext = dbFactory.CreateDbContext();
+            using IUnitOfWork unitOfWork = new UnitOfWork(dbContext);
+            return await unitOfWork.UploadedDocumentRepository.GetAll()
+                .AnyAsync(document => document.Id == uploadId && document.OwnerUserId == ownerUserId);
         }
     }
 }

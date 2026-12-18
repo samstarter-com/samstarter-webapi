@@ -51,7 +51,7 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
             }
 
             var machine = await
-                unitOfWork.MachineRepository.GetAll().SingleOrDefaultAsync(m => m.UniqueId == softwareRequest.MachineId);
+                unitOfWork.MachineRepository.GetAll().Include(m => m.CurrentLinkedStructureUnit).SingleOrDefaultAsync(m => m.UniqueId == softwareRequest.MachineId);
 
             if (machine == null)
             {
@@ -59,11 +59,28 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
                 return response;
             }
 
+            var allowedUnits = softwareRequest.SuIds?.ToArray() ?? Array.Empty<Guid>();
+            if (machine.CurrentLinkedStructureUnit == null || !allowedUnits.Contains(machine.CurrentLinkedStructureUnit.UniqueId))
+            {
+                response.Status = LicenseSoftwareStatus.Forbidden;
+                return response;
+            }
+
             var license = await
-                unitOfWork.LicenseRepository.GetAll().SingleOrDefaultAsync(m => m.UniqueId == softwareRequest.LicenseId);
+                unitOfWork.LicenseRepository.GetAll().Include(item => item.StructureUnit).Include(item => item.LicenseSoftwares).SingleOrDefaultAsync(item => item.UniqueId == softwareRequest.LicenseId);
             if (license == null)
             {
                 response.Status = LicenseSoftwareStatus.LicenseNotFound;
+                return response;
+            }
+            if (license.StructureUnit == null || !allowedUnits.Contains(license.StructureUnit.UniqueId))
+            {
+                response.Status = LicenseSoftwareStatus.Forbidden;
+                return response;
+            }
+            if (license.BeginDate > DateTime.UtcNow || license.ExpirationDate <= DateTime.UtcNow)
+            {
+                response.Status = LicenseSoftwareStatus.LicenseInactive;
                 return response;
             }
             var licenseSoftware = license.LicenseSoftwares.SingleOrDefault(ls => ls.SoftwareId == software.Id);
@@ -88,8 +105,11 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
             }
 
             // license number check. is > 0
-            var linkedLicenseCount = license.TotalUsedLicenseCount();
-            if (linkedLicenseCount >= license.Count)
+            var licensedMachines = unitOfWork.LicenseMachineSoftwareRepository.GetAll()
+                .Where(link => !link.IsDeleted && link.LicenseSoftware.LicenseId == license.Id)
+                .Select(link => link.MachineSoftware.MachineId).Distinct();
+            var linkedLicenseCount = await licensedMachines.CountAsync();
+            if (linkedLicenseCount >= license.Count && !await licensedMachines.AnyAsync(machineId => machineId == machine.Id))
             {
                 response.Status = LicenseSoftwareStatus.LicenseCountExceeded;
                 return response;
@@ -132,11 +152,18 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
             }
 
             var machine =
-                await unitOfWork.MachineRepository.GetAll().SingleOrDefaultAsync(m => m.UniqueId == request.MachineId);
+                await unitOfWork.MachineRepository.GetAll().Include(m => m.CurrentLinkedStructureUnit).SingleOrDefaultAsync(m => m.UniqueId == request.MachineId);
 
             if (machine == null)
             {
                 response.Status = UnLicenseSoftwareStatus.MachineNotFound;
+                return response;
+            }
+
+            var allowedUnits = request.SuIds?.ToArray() ?? Array.Empty<Guid>();
+            if (machine.CurrentLinkedStructureUnit == null || !allowedUnits.Contains(machine.CurrentLinkedStructureUnit.UniqueId))
+            {
+                response.Status = UnLicenseSoftwareStatus.Forbidden;
                 return response;
             }
 
@@ -153,6 +180,13 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
                     ms => !ms.LicenseMachineSoftwares.Any() || ms.LicenseMachineSoftwares.All(lms => lms.IsDeleted)))
             {
                 response.Status = UnLicenseSoftwareStatus.SoftwareIsNotLinked;
+                return response;
+            }
+
+            if (await machineSoftwares.SelectMany(item => item.LicenseMachineSoftwares)
+                .AnyAsync(link => !link.IsDeleted && !allowedUnits.Contains(link.LicenseSoftware.License.StructureUnit.UniqueId)))
+            {
+                response.Status = UnLicenseSoftwareStatus.Forbidden;
                 return response;
             }
 
@@ -175,7 +209,7 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
 			var dbContext = dbFactory.CreateDbContext();
             using IUnitOfWork unitOfWork = new UnitOfWork(dbContext);
             var machine = await
-                unitOfWork.MachineRepository.GetAll().SingleOrDefaultAsync(m => m.UniqueId == request.MachineId);
+                unitOfWork.MachineRepository.GetAll().Include(m => m.CurrentLinkedStructureUnit).SingleOrDefaultAsync(m => m.UniqueId == request.MachineId);
 
             if (machine == null)
             {
@@ -188,6 +222,13 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
             if (license == null)
             {
                 response.Status = LicenseMachineStatus.LicenseNotFound;
+                return response;
+            }
+            var allowedUnits = request.SuIds?.ToArray() ?? Array.Empty<Guid>();
+            if (machine.CurrentLinkedStructureUnit == null || !allowedUnits.Contains(machine.CurrentLinkedStructureUnit.UniqueId) ||
+                license.StructureUnit == null || !allowedUnits.Contains(license.StructureUnit.UniqueId))
+            {
+                response.Status = LicenseMachineStatus.MachineNotFound;
                 return response;
             }
             var lsSoftwareIds = license.LicenseSoftwares.Select(ls => ls.SoftwareId);
@@ -235,6 +276,19 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
             await unitOfWork.SaveAsync();
             response.Status = LicenseMachineStatus.Success;
             return response;
+        }
+
+        public async Task<bool> CanManageLicenseMachine(Guid machineId, Guid licenseId, IEnumerable<Guid> allowedUnits)
+        {
+            var unitIds = allowedUnits?.Distinct().ToArray() ?? Array.Empty<Guid>();
+            if (unitIds.Length == 0) return false;
+            var dbContext = dbFactory.CreateDbContext();
+            using IUnitOfWork unitOfWork = new UnitOfWork(dbContext);
+            var machineIsManaged = await unitOfWork.MachineRepository.GetAll()
+                .AnyAsync(machine => machine.UniqueId == machineId && unitIds.Contains(machine.CurrentLinkedStructureUnit.UniqueId));
+            if (!machineIsManaged) return false;
+            return await unitOfWork.LicenseRepository.GetAll()
+                .AnyAsync(license => license.UniqueId == licenseId && unitIds.Contains(license.StructureUnit.UniqueId));
         }
 
 		public async Task<LicenseMachinesResponse> LicenseMachinesAsync(LicenseMachinesRequest request)
@@ -363,6 +417,10 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
 				                            LicensedMachineFilterType.PartialLicensed
 			};
 			var lmResponse = await GetAvailableLicensesByMachineIdAsync(licensedMachineRequest);
+            if (lmResponse.Status != GetAvailableLicensesByMachineIdStatus.Success)
+            {
+                return new LicenseLicenseResponse { Status = LicenseLicenseStatus.MachineNotFound };
+            }
 			var machineLicenseIds = lmResponse.Model.Items.Select(m => m.LicenseId);
 			var response = new LicenseLicenseResponse();
 
@@ -423,6 +481,10 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
 				                            LicensedMachineFilterType.PartialLicensed
 			};
 			var lmResponse = await GetAvailableLicensesByMachineIdAsync(availableLicensesByMachineIdRequest);
+            if (lmResponse.Status != GetAvailableLicensesByMachineIdStatus.Success)
+            {
+                return new UnLicenseLicensesResponse { Status = UnLicenseLicensesStatus.MachineNotFound };
+            }
 			var licenseLicenseIds = lmResponse.Model.Items.Select(m => m.LicenseId);
 			var dbContext = dbFactory.CreateDbContext();
 			using (IUnitOfWork unitOfWork = new UnitOfWork(dbContext))
@@ -463,7 +525,7 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
 			var dbContext = dbFactory.CreateDbContext();
             using IUnitOfWork unitOfWork = new UnitOfWork(dbContext);
             var machine = await
-                unitOfWork.MachineRepository.GetAll().SingleOrDefaultAsync(m => m.UniqueId == request.MachineId);
+                unitOfWork.MachineRepository.GetAll().Include(m => m.CurrentLinkedStructureUnit).SingleOrDefaultAsync(m => m.UniqueId == request.MachineId);
 
             if (machine == null)
             {
@@ -477,6 +539,13 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
             if (license == null)
             {
                 response.Status = UnLicenseMachineStatus.LicenseNotFound;
+                return response;
+            }
+            var allowedUnits = request.SuIds?.ToArray() ?? Array.Empty<Guid>();
+            if (machine.CurrentLinkedStructureUnit == null || !allowedUnits.Contains(machine.CurrentLinkedStructureUnit.UniqueId) ||
+                license.StructureUnit == null || !allowedUnits.Contains(license.StructureUnit.UniqueId))
+            {
+                response.Status = UnLicenseMachineStatus.MachineNotFound;
                 return response;
             }
             var licenseId = license.Id;
@@ -618,8 +687,16 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
                 Where(o => request.SuIds.Contains(o.UniqueId));
 
             var susId = sus.Select(s => s.Id);
-            var machine = await unitOfWork.MachineRepository.GetAll().SingleOrDefaultAsync(m => m.UniqueId == request.MachineId);
+            var allowedUnits = request.SuIds?.Distinct().ToArray() ?? Array.Empty<Guid>();
+            var machine = await unitOfWork.MachineRepository.GetAll()
+                .Include(item => item.CurrentLinkedStructureUnit)
+                .SingleOrDefaultAsync(m => m.UniqueId == request.MachineId);
             if (machine == null)
+            {
+                response.Status = GetAvailableLicensesByMachineIdStatus.NotFound;
+                return response;
+            }
+            if (machine.CurrentLinkedStructureUnit == null || !allowedUnits.Contains(machine.CurrentLinkedStructureUnit.UniqueId))
             {
                 response.Status = GetAvailableLicensesByMachineIdStatus.NotFound;
                 return response;

@@ -50,7 +50,7 @@ namespace SWI.SoftStock.ServerApps.WebApplicationServices
 
         private static bool IsCompanyExists(IUnitOfWork unitOfWork, string name)
         {
-            return unitOfWork.StructureUnitRepository.Query(c => c.UnitType == UnitType.Company && c.Name.Equals(name,StringComparison.InvariantCultureIgnoreCase)).Any();
+            return unitOfWork.StructureUnitRepository.Query(c => c.UnitType == UnitType.Company && c.Name != null && c.Name.ToUpper() == name.ToUpper()).Any();
         }
     }
 }

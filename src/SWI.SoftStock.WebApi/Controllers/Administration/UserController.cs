@@ -93,9 +93,9 @@ namespace SWI.SoftStock.WebApi.Controllers.Administration
 
         [HttpGet]
         [Route("{userId}/roles")]
-        public IActionResult GetUserRoles(Guid userId, [FromQuery] Guid structureUnitId)
+        public async Task<IActionResult> GetUserRoles(Guid userId, [FromQuery] Guid structureUnitId)
         {
-            var model = this.userService.GetUserRoles(structureUnitId, userId);
+            var model = await this.userService.GetUserRoles(structureUnitId, userId);
             return this.Ok(model);
         }
 
@@ -217,9 +217,9 @@ namespace SWI.SoftStock.WebApi.Controllers.Administration
 
         [HttpPost]
         [Route("{userId}/unlock")]
-        public IActionResult UnLockPost(Guid userId)
+        public async Task<IActionResult> UnLockPost(Guid userId)
         {
-            var response = this.userService.UnLock(new UserUnLockRequest { UserId = userId });
+            var response = await this.userService.UnLock(new UserUnLockRequest { UserId = userId });
             if (response.Status != UserUnLockStatus.Success)
             {
                 this.log.LogWarning("Cannot unlock user. userId:{0}", userId);
